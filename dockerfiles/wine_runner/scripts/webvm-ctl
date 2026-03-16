@@ -1,0 +1,197 @@
+#!/bin/sh
+set -eu
+
+ACTION="${1:-}"
+START_MARKER='__WEBVM_JSON_START__'
+END_MARKER='__WEBVM_JSON_END__'
+
+export HOME=/home/user
+export USER=user
+export SHELL=/bin/sh
+export DISPLAY=:0
+export WINEPREFIX=/home/user/.wine
+export XMODIFIERS=@im=fcitx
+export GTK_IM_MODULE=fcitx
+export QT_IM_MODULE=fcitx
+export LANG=en_US.UTF-8
+export LC_ALL=en_US.UTF-8
+
+emit_json() {
+	printf '%s\n' "$START_MARKER"
+	printf '%s\n' "$1"
+	printf '%s\n' "$END_MARKER"
+}
+
+emit_ok() {
+	emit_json "$1"
+	exit 0
+}
+
+emit_error() {
+	message="$1"
+	emit_json "$(jq -cn --arg action "$ACTION" --arg message "$message" '{ok:false, action:$action, message:$message}')"
+	exit 0
+}
+
+sanitize_name() {
+	basename "$1" | tr -cs 'A-Za-z0-9._-' '_'
+}
+
+escape_single_quotes() {
+	printf "%s" "$1" | sed "s/'/'\\\\''/g"
+}
+
+quote_for_shell() {
+	printf "'%s'" "$(escape_single_quotes "$1")"
+}
+
+unique_path() {
+	base_dir="$1"
+	base_name="$2"
+	target="$base_dir/$base_name"
+	if [ ! -e "$target" ]; then
+		printf '%s\n' "$target"
+		return
+	fi
+	stem="${base_name%.*}"
+	ext=""
+	if [ "$stem" != "$base_name" ]; then
+		ext=".${base_name##*.}"
+	fi
+	index=1
+	while :; do
+		candidate="$base_dir/${stem}_$index$ext"
+		if [ ! -e "$candidate" ]; then
+			printf '%s\n' "$candidate"
+			return
+		fi
+		index=$((index + 1))
+	done
+}
+
+desktop_files() {
+	find /home/user/.local/share/applications -type f -name '*.desktop' 2>/dev/null | sort
+}
+
+app_json_array() {
+	desktop_files | while read -r desktop_file; do
+		name="$(sed -n 's/^Name=//p' "$desktop_file" | head -n 1)"
+		exec_line="$(sed -n 's/^Exec=//p' "$desktop_file" | head -n 1 | sed -E 's/ ?%[fFuUdDnNickvmc]//g')"
+		if [ -z "$name" ] || [ -z "$exec_line" ]; then
+			continue
+		fi
+		app_id="$(printf '%s' "$desktop_file" | sha256sum | cut -c1-16)"
+		jq -cn \
+			--arg id "$app_id" \
+			--arg name "$name" \
+			--arg exec "$exec_line" \
+			--arg desktopFile "$desktop_file" \
+			'{id:$id, name:$name, exec:$exec, desktopFile:$desktopFile}'
+	done | jq -s '.'
+}
+
+find_desktop_file_by_id() {
+	target_id="$1"
+	desktop_files | while read -r desktop_file; do
+		app_id="$(printf '%s' "$desktop_file" | sha256sum | cut -c1-16)"
+		if [ "$app_id" = "$target_id" ]; then
+			printf '%s\n' "$desktop_file"
+			break
+		fi
+	done
+}
+
+run_wine_target() {
+	target="$1"
+	quoted_target="$(quote_for_shell "$target")"
+	if printf '%s' "$target" | grep -Eiq '\.msi$'; then
+		su user -c "wine msiexec /i $quoted_target"
+	else
+		su user -c "wine $quoted_target"
+	fi
+}
+
+case "$ACTION" in
+	import-upload)
+		upload_id="${2:-}"
+		[ -n "$upload_id" ] || emit_error "Missing upload id"
+		manifest="/data/uploads.$upload_id.manifest.json"
+		[ -f "$manifest" ] || emit_error "Upload manifest not found"
+		file_name="$(jq -r '.name' "$manifest")"
+		[ -n "$file_name" ] || emit_error "Upload manifest is missing a file name"
+		mkdir -p /home/user/uploads
+		target_name="$(sanitize_name "$file_name")"
+		target_path="$(unique_path /home/user/uploads "$target_name")"
+		temp_b64="${target_path}.b64"
+		rm -f "$temp_b64"
+		for chunk in /data/uploads."$upload_id".*.b64; do
+			[ -f "$chunk" ] || continue
+			cat "$chunk" >> "$temp_b64"
+		done
+		[ -f "$temp_b64" ] || emit_error "No upload chunks found"
+		base64 -d "$temp_b64" > "$target_path"
+		rm -f "$temp_b64"
+		chmod 755 "$target_path" || true
+		sha256="$(sha256sum "$target_path" | cut -d ' ' -f1)"
+		size="$(wc -c < "$target_path" | tr -d ' ')"
+		emit_ok "$(jq -cn --arg action "$ACTION" --arg message "Imported upload" --arg path "$target_path" --arg name "$(basename "$target_path")" --arg sha256 "$sha256" --argjson size "$size" '{ok:true, action:$action, message:$message, path:$path, name:$name, sha256:$sha256, size:$size}')"
+		;;
+	download-url)
+		url="${2:-}"
+		[ -n "$url" ] || emit_error "Missing download URL"
+		mkdir -p /home/user/uploads
+		file_name="$(sanitize_name "$(basename "${url%%\?*}")")"
+		[ -n "$file_name" ] || file_name="download.exe"
+		target_path="$(unique_path /home/user/uploads "$file_name")"
+		if ! su user -c "wget -O $(quote_for_shell "$target_path") $(quote_for_shell "$url")" >/tmp/webvm-download.log 2>&1; then
+			emit_error "Guest download failed"
+		fi
+		emit_ok "$(jq -cn --arg action "$ACTION" --arg message "Downloaded into the guest" --arg path "$target_path" --arg name "$(basename "$target_path")" '{ok:true, action:$action, message:$message, path:$path, name:$name}')"
+		;;
+	run-file)
+		target="${2:-}"
+		[ -n "$target" ] || emit_error "Missing file path"
+		[ -f "$target" ] || emit_error "File not found"
+		nohup sh -lc "su user -c \"wine $(quote_for_shell "$target")\"" >/tmp/webvm-run.log 2>&1 &
+		pid=$!
+		emit_ok "$(jq -cn --arg action "$ACTION" --arg message "Launched file with Wine" --arg path "$target" --argjson pid "$pid" '{ok:true, action:$action, message:$message, path:$path, pid:$pid}')"
+		;;
+	install-file)
+		target="${2:-}"
+		[ -n "$target" ] || emit_error "Missing file path"
+		[ -f "$target" ] || emit_error "File not found"
+		if ! run_wine_target "$target" >/tmp/webvm-install.log 2>&1; then
+			emit_error "Installer exited with an error"
+		fi
+		if command -v wineserver >/dev/null 2>&1; then
+			su user -c "wineserver -w" >/tmp/webvm-wineserver.log 2>&1 || true
+		fi
+		apps="$(app_json_array)"
+		emit_ok "$(jq -cn --arg action "$ACTION" --arg message "Installer finished" --arg path "$target" --argjson apps "$apps" '{ok:true, action:$action, message:$message, path:$path, apps:$apps}')"
+		;;
+	list-apps)
+		apps="$(app_json_array)"
+		emit_ok "$(jq -cn --arg action "$ACTION" --arg message "Loaded installed applications" --argjson apps "$apps" '{ok:true, action:$action, message:$message, apps:$apps}')"
+		;;
+	run-app)
+		app_id="${2:-}"
+		[ -n "$app_id" ] || emit_error "Missing app id"
+		desktop_file="$(find_desktop_file_by_id "$app_id")"
+		[ -n "$desktop_file" ] || emit_error "Launcher entry not found"
+		app_name="$(sed -n 's/^Name=//p' "$desktop_file" | head -n 1)"
+		exec_line="$(sed -n 's/^Exec=//p' "$desktop_file" | head -n 1 | sed -E 's/ ?%[fFuUdDnNickvmc]//g')"
+		[ -n "$exec_line" ] || emit_error "Launcher entry is missing an Exec line"
+		nohup su user -c "$exec_line" >/tmp/webvm-app.log 2>&1 &
+		pid=$!
+		emit_ok "$(jq -cn --arg action "$ACTION" --arg message "Launched installed application" --arg name "$app_name" --argjson pid "$pid" '{ok:true, action:$action, message:$message, name:$name, pid:$pid}')"
+		;;
+	reset-prefix)
+		rm -rf /home/user/.wine /home/user/uploads /home/user/.local/share/applications
+		mkdir -p /home/user/uploads /home/user/.local/share/applications
+		chown -R user:user /home/user
+		emit_ok "$(jq -cn --arg action "$ACTION" --arg message "Reset the Wine prefix" '{ok:true, action:$action, message:$message}')"
+		;;
+	*)
+		emit_error "Unknown action: $ACTION"
+		;;
+esac

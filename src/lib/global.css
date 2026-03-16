@@ -1,0 +1,26 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind utilities;
+
+body
+{
+	font-family: "IBM Plex Sans", sans-serif;
+	margin: 0;
+	height: 100%;
+	overflow: hidden;
+	background: black;
+}
+
+html
+{
+	height: 100%;
+}
+
+@media (width <= 850px)
+{
+	html
+	{
+		font-size: calc(100vw / 62);
+	}
+}

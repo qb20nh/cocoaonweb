@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+export HOME=/home/user
+export USER=user
+export SHELL=/bin/sh
+export DISPLAY=:0
+export TERM=xterm
+export WINEPREFIX=/home/user/.wine
+
+READY_FILE=/tmp/webvm-x-session-ready
+LOG_FILE=/tmp/webvm-xinit.log
+
+rm -f "$READY_FILE"
+
+if ! pgrep -f "/usr/local/bin/webvm-session" >/dev/null 2>&1; then
+	xinit /usr/local/bin/webvm-session -- :0 >"$LOG_FILE" 2>&1 &
+fi
+
+attempt=0
+while [ ! -f "$READY_FILE" ] && [ "$attempt" -lt 300 ]; do
+	sleep 0.1
+	attempt=$((attempt + 1))
+done
+
+if [ -f "$READY_FILE" ]; then
+	printf '%s\n' '__WEBVM_JSON_START__'
+	printf '%s\n' '{"ok":true,"action":"session-ready","message":"Wine runner ready"}'
+	printf '%s\n' '__WEBVM_JSON_END__'
+else
+	printf '%s\n' '__WEBVM_JSON_START__'
+	printf '%s\n' '{"ok":false,"action":"session-ready","message":"Timed out waiting for the X session"}'
+	printf '%s\n' '__WEBVM_JSON_END__'
+fi
+
+export PS1=''
+exec /bin/sh

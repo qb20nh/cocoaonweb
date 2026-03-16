@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+export HOME=/home/user
+export USER=user
+export DISPLAY=:0
+export WINEPREFIX=/home/user/.wine
+export XMODIFIERS=@im=fcitx
+export GTK_IM_MODULE=fcitx
+export QT_IM_MODULE=fcitx
+export LANG=en_US.UTF-8
+export LC_ALL=en_US.UTF-8
+
+READY_FILE=/tmp/webvm-x-session-ready
+
+rm -f "$READY_FILE"
+mkdir -p /tmp /run/user/1000
+chown user:user /run/user/1000
+chmod 700 /run/user/1000
+
+session_info="$(dbus-daemon --session --fork --nopidfile --print-address 1 --print-pid 1)"
+export DBUS_SESSION_BUS_ADDRESS="$(printf '%s\n' "$session_info" | sed -n '1p')"
+
+su user -c "fcitx5 -d" >/tmp/fcitx5.log 2>&1 || true
+su user -c "openbox" >/tmp/openbox.log 2>&1 &
+su user -c "xsetroot -solid '#101723'" >/tmp/xsetroot.log 2>&1 || true
+
+touch "$READY_FILE"
+while :; do
+	sleep 3600
+done

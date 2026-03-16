@@ -1,0 +1,41 @@
+FROM --platform=i386 docker.io/i386/alpine:3.23
+
+RUN apk add --no-cache \
+	alpine-base \
+	ca-certificates \
+	coreutils \
+	dbus \
+	fcitx5 \
+	fcitx5-hangul \
+	font-dejavu \
+	fontconfig \
+	jq \
+	libx11 \
+	openbox \
+	shadow \
+	wget \
+	wine \
+	xf86-input-libinput \
+	xinit \
+	xorg-server \
+	xsetroot
+
+RUN adduser -D -s /bin/sh user \
+	&& echo 'user:password' | chpasswd \
+	&& mkdir -p /home/user/uploads /home/user/.local/share/applications /usr/local/share/fonts/nanum
+
+COPY dockerfiles/wine_runner/fonts/NanumGothic-Regular.ttf /usr/local/share/fonts/nanum/NanumGothic-Regular.ttf
+COPY dockerfiles/wine_runner/fonts/NanumMyeongjo-Regular.ttf /usr/local/share/fonts/nanum/NanumMyeongjo-Regular.ttf
+COPY dockerfiles/wine_runner/scripts/webvm-bootstrap /usr/local/bin/webvm-bootstrap
+COPY dockerfiles/wine_runner/scripts/webvm-session /usr/local/bin/webvm-session
+COPY dockerfiles/wine_runner/scripts/webvm-ctl /usr/local/bin/webvm-ctl
+
+RUN chmod 755 /usr/local/bin/webvm-bootstrap /usr/local/bin/webvm-session /usr/local/bin/webvm-ctl \
+	&& fc-cache -f /usr/local/share/fonts/nanum \
+	&& chown -R user:user /home/user
+
+WORKDIR /home/user
+
+ENV HOME="/home/user" TERM="xterm" USER="user" SHELL="/bin/sh" EDITOR="vi" DISPLAY=":0" LANG="en_US.UTF-8" LC_ALL="en_US.UTF-8"
+
+CMD ["/usr/local/bin/webvm-bootstrap"]
